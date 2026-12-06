@@ -1,0 +1,16 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check and run kaze tests
+        run: |
+          goose check test/kaze_test.goose
+          goose build test/kaze_test.goose -o test/kaze_test
+          ./test/kaze_test
