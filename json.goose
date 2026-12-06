@@ -34,10 +34,89 @@ fn field_json<T>(out: u8[>..]&, xs: const T[:], rank: i32) {
     }
 }
 
+struct Nullable<T> {
+    has: bool = false,
+    value: T,
+}
+
+fn some<T>(value: T) -> Nullable<T> {
+    return Nullable<T> { has: true, value: value };
+}
+
+fn none<T>() -> Nullable<T> {
+    return Nullable<T> { has: false, value: default<T>() };
+}
+
+fn field_json<T>(out: u8[>..]&, v: const Nullable<T>&, rank: i32) {
+    if !v.has {
+        out.append("null");
+        return;
+    }
+    field_json(out, v.value, 0 as i32);
+}
+
 // Integer-to-float widening ranks last in Goose, so nested structs match here
 // only when no primitive or slice/array overload applies.
 fn field_json<T>(out: u8[>..]&, v: const T&, rank: f64) {
     v.to_json(out);
+}
+
+fn write_json<T>(out: u8[>..]&, v: const T&) {
+    field_json(out, v, 0 as i32);
+}
+
+fn format_json_pretty(compact: const u8[:], out: u8[>..]&, indent: i64 = 2) {
+    var depth: i64 = 0;
+    var i: i64 = 0;
+    var in_str = false;
+    while i < compact.len {
+        let c = compact[i];
+        if in_str {
+            out.push(c);
+            if c == '\\' && i + 1 < compact.len {
+                i++;
+                out.push(compact[i]);
+            } else if c == '"' {
+                in_str = false;
+            }
+            i++;
+            continue;
+        }
+        if c == '"' {
+            in_str = true;
+            out.push(c);
+        } else if c == '{' || c == '[' {
+            out.push(c);
+            if i + 1 < compact.len && compact[i + 1] == (if c == '{' { '}' } else { ']' }) {
+                out.push(compact[i + 1]);
+                i += 2;
+                continue;
+            }
+            depth++;
+            out.push('\n');
+            for _ in depth * indent { out.push(' '); }
+        } else if c == '}' || c == ']' {
+            depth--;
+            out.push('\n');
+            for _ in depth * indent { out.push(' '); }
+            out.push(c);
+        } else if c == ',' {
+            out.push(',');
+            out.push('\n');
+            for _ in depth * indent { out.push(' '); }
+        } else if c == ':' {
+            out.append(": ");
+        } else if !is_space(c) {
+            out.push(c);
+        }
+        i++;
+    }
+}
+
+fn to_json_pretty<T>(v: const T&, out: u8[>..]&, indent: i64 = 2) {
+    var compact: u8[>..] = [];
+    write_json(compact, v);
+    format_json_pretty(compact, out, indent);
 }
 
 fn format_json_f64(out: u8[>..]&, v: f64) {
@@ -321,10 +400,24 @@ fn scan_number(text: const u8[:], at: i64) -> JsonNumber {
     var v, ok = float_text::quick(mant, exp10, whole, frac_digits, end == pos);
     guard ok else { return scan_number_general(text, at); }
     if neg { v = -v; }
-    let is_int = frac_digits == 0 && end == pos && (mant <= MAX_I64 || (neg && mant == MAX_I64 + 1));
-    let is_uint = !neg && frac_digits == 0 && end == pos;
-    let i = if neg { (0 - mant) as! i64 } else { mant as! i64 };
-    return JsonNumber { value: v, int: i, uint: mant, is_int: is_int, is_uint: is_uint, end: end };
+    var int_mant = mant;
+    var int_exact = frac_digits == 0 && end == pos;
+    if !int_exact && frac_digits == 0 && exp10 >= 0 && exp10 <= 18 {
+        var scaled = mant;
+        var scale_ok = true;
+        for _ in exp10 {
+            if scaled > 1844674407370955161 { scale_ok = false; break; }
+            scaled *= 10;
+        }
+        if scale_ok {
+            int_mant = scaled;
+            int_exact = true;
+        }
+    }
+    let is_int = int_exact && (int_mant <= MAX_I64 || (neg && int_mant == MAX_I64 + 1));
+    let is_uint = !neg && int_exact;
+    let i = if neg { (0 - int_mant) as! i64 } else { int_mant as! i64 };
+    return JsonNumber { value: v, int: i, uint: int_mant, is_int: is_int, is_uint: is_uint, end: end };
 }
 
 fn read_number(r: Reader&) -> f64 {
@@ -569,8 +662,22 @@ fn read_field<E>(text: const u8[:], r: Reader&, scratch: u8[>..]&, out: E[>..]&,
     };
 }
 
-fn read_field<K>(text: const u8[:], r: Reader&, scratch: u8[>..]&, out: K&, rank: f64) {
+fn read_field<E>(text: const u8[:], r: Reader&, scratch: u8[>..]&, out: Nullable<E>&, rank: i32) {
+    if peek(r) == 'n' {
+        word(r, "null");
+        out.has = false;
+        return;
+    }
+    out.has = true;
+    read_field(text, r, scratch, &out.value, 0 as i32);
+}
+
+fn from_json<T>(out: T&, text: const u8[:], r: Reader&, scratch: u8[>..]&) {
     parse_struct(text, r, scratch, out);
+}
+
+fn read_field<K>(text: const u8[:], r: Reader&, scratch: u8[>..]&, out: K&, rank: f64) {
+    out.from_json(text, r, scratch);
 }
 
 // Parses JSON object members into `out` while sourcing unescaped string slices directly from `text` so `out` borrows `text` and `scratch` rather than `r`.
