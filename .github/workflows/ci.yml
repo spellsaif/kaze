@@ -9,6 +9,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Install Goose v2026.4
+        run: |
+          mkdir -p "$HOME/.local/opt/goose"
+          curl -fsSL https://github.com/aardappel/goose/releases/download/v2026.4/goose-v2026.4-linux-x64.tar.gz \
+            | tar -xz -C "$HOME/.local/opt/goose"
+          echo "$HOME/.local/opt/goose/goose-v2026.4-linux-x64" >> "$GITHUB_PATH"
       - name: Check and run kaze tests
         run: |
           goose check test/kaze_test.goose
